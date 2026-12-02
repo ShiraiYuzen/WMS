@@ -3,8 +3,7 @@
 """
 WMS v5 演示数据一键生成器。
 
-作用：把演示数据从「库内最后一张订单」续写到现在，随时运行都能得到一份
-「业务时间 = 当前时间」且内部完全自洽的数据。
+作用：把演示数据从「库内最后一张订单」续写到现在，并清理 30 天前的业务数据。
 
 核心保证（运行结束前会逐条校验，任何一条不通过就整批回滚）：
   1. 单号日期 = 业务发生日：SO/WV/PK/RV/HO/SH 前缀后的 8 位日期，
@@ -16,9 +15,9 @@ WMS v5 演示数据一键生成器。
   5. 汇总自洽：wave.order_count = 关联订单数，pick_task.should_qty = Σ 拣货明细。
 
 用法（在项目根目录）：
-  ./tools/gen-demo.sh                 # 一键：续写到现在（数据已是最新则什么都不做）
+  ./tools/gen-demo.sh                 # 一键：续写到现在，并清理过期数据
   ./tools/gen-demo.sh --days 3        # 补最近 3 天
-  ./tools/gen-demo.sh --dry-run       # 只打印 SQL，不写库
+  ./tools/gen-demo.sh --dry-run       # 导出 SQL，不写库
   ./tools/gen-demo.sh --no-verify     # 跳过校验（不推荐）
 
 也可以直接调 python：python3 tools/gen-demo-data.py --days 3
@@ -37,8 +36,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 REMARK = "DEMO-GEN"
+RETENTION_DAYS = 30
 SEED = 20261029
 WORK_START = dt.time(9, 0)
 WORK_END = dt.time(23, 30)
@@ -188,13 +189,11 @@ class Db:
         v = rows[0][0] if rows and rows[0] else ""
         return default if v in ("", "NULL", None) else v
 
-    def run_script(self, path):
-        with open(path, "rb") as f:
-            p = subprocess.run(
-                self._args(), stdin=f, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", env=self.env,
-            )
-        return p
+    def run_script(self, sql):
+        return subprocess.run(
+            self._args() + ["--skip-force"], input=sql, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=self.env,
+        )
 
 
 # ============================ 工具函数 ============================
@@ -677,6 +676,76 @@ class Gen:
         return self.sql
 
 
+# ============================ 过期数据清理 ============================
+
+def retention_sql(cutoff):
+    cutoff_sql = esc(ts(cutoff))
+    return f"""-- 保留与窗口内订单关联的完整波次。
+CREATE TEMPORARY TABLE wms_expired_wave (PRIMARY KEY (wave_no)) ENGINE=InnoDB AS
+SELECT w.wave_no FROM wave w
+WHERE w.create_time < {cutoff_sql}
+  AND GREATEST(w.create_time, COALESCE(w.assign_time, ''), COALESCE(w.pick_start_time, ''),
+      COALESCE(w.pick_finish_time, ''), COALESCE(w.review_finish_time, ''),
+      COALESCE(w.handover_time, '')) < {cutoff_sql}
+  AND NOT EXISTS (
+      SELECT 1 FROM `order` o WHERE o.wave_no = w.wave_no AND o.pay_time >= {cutoff_sql}
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM wave_order wo JOIN `order` o ON o.order_no = wo.order_no
+      WHERE wo.wave_no = w.wave_no AND o.pay_time >= {cutoff_sql}
+  );
+
+-- 一张交接单可以关联多个波次。仍需保留的交接单保留其全部关联波次。
+DELETE FROM handover
+WHERE create_time < {cutoff_sql}
+  AND COALESCE(handover_time, '') < {cutoff_sql}
+  AND NOT EXISTS (
+      SELECT 1 FROM wave w LEFT JOIN wms_expired_wave expired ON expired.wave_no = w.wave_no
+      WHERE FIND_IN_SET(w.wave_no, handover.wave_nos) > 0 AND expired.wave_no IS NULL
+  );
+DELETE expired FROM wms_expired_wave expired
+JOIN handover h ON FIND_IN_SET(expired.wave_no, h.wave_nos) > 0;
+
+CREATE TEMPORARY TABLE wms_expired_order (PRIMARY KEY (order_no)) ENGINE=InnoDB AS
+SELECT o.order_no FROM `order` o LEFT JOIN wave w ON w.wave_no = o.wave_no
+LEFT JOIN wms_expired_wave expired ON expired.wave_no = w.wave_no
+WHERE o.pay_time < {cutoff_sql} AND (w.wave_no IS NULL OR expired.wave_no IS NOT NULL);
+DELETE expired FROM wms_expired_order expired
+JOIN wave_order wo ON wo.order_no = expired.order_no
+JOIN wave w ON w.wave_no = wo.wave_no
+LEFT JOIN wms_expired_wave expired_wave ON expired_wave.wave_no = w.wave_no
+WHERE expired_wave.wave_no IS NULL;
+
+DELETE d FROM review_diff d JOIN wms_expired_wave w ON w.wave_no = d.wave_no;
+DELETE d FROM review_diff d JOIN review r ON r.review_no = d.review_no
+JOIN wms_expired_wave w ON w.wave_no = r.wave_no;
+DELETE d FROM review_diff d JOIN wms_expired_order o ON o.order_no = d.order_no;
+DELETE d FROM review_diff d JOIN review r ON r.review_no = d.review_no
+JOIN wms_expired_order o ON o.order_no = r.order_no;
+DELETE r FROM review r JOIN wms_expired_wave w ON w.wave_no = r.wave_no;
+DELETE r FROM review r JOIN wms_expired_order o ON o.order_no = r.order_no;
+
+DELETE s FROM shortage s JOIN wms_expired_wave w ON w.wave_no = s.wave_no;
+DELETE s FROM shortage s JOIN pick_task t ON t.task_no = s.task_no
+JOIN wms_expired_wave w ON w.wave_no = t.wave_no;
+DELETE s FROM shortage s JOIN wms_expired_order o ON o.order_no = s.order_no;
+DELETE i FROM pick_item i JOIN wms_expired_wave w ON w.wave_no = i.wave_no;
+DELETE i FROM pick_item i JOIN pick_task t ON t.task_no = i.task_no
+JOIN wms_expired_wave w ON w.wave_no = t.wave_no;
+DELETE t FROM pick_task t JOIN wms_expired_wave w ON w.wave_no = t.wave_no;
+
+DELETE wo FROM wave_order wo JOIN wms_expired_wave w ON w.wave_no = wo.wave_no;
+DELETE wo FROM wave_order wo JOIN wms_expired_order o ON o.order_no = wo.order_no;
+UPDATE `order` o JOIN wms_expired_wave w ON w.wave_no = o.wave_no
+LEFT JOIN wms_expired_order expired ON expired.order_no = o.order_no
+SET o.wave_no = NULL WHERE expired.order_no IS NULL;
+DELETE i FROM order_item i JOIN wms_expired_order o ON o.order_no = i.order_no;
+DELETE o FROM `order` o JOIN wms_expired_order expired ON expired.order_no = o.order_no;
+DELETE w FROM wave w JOIN wms_expired_wave expired ON expired.wave_no = w.wave_no;
+DELETE FROM operation_log WHERE operate_time < {cutoff_sql};
+"""
+
+
 # ============================ 写入前自检 ============================
 
 VERIFY_CHECKS = [
@@ -727,10 +796,9 @@ VERIFY_CHECKS = [
 ]
 
 
-def verify_block():
-    """生成一个存储过程：任意一项校验不通过就 SIGNAL，让整批 INSERT 随事务回滚。"""
-    body = ["DROP PROCEDURE IF EXISTS wms_gen_verify;",
-            "DELIMITER $$", "CREATE PROCEDURE wms_gen_verify()", "BEGIN", "  DECLARE bad BIGINT DEFAULT 0;"]
+def verify_block(procedure):
+    """生成一个存储过程：校验失败时回滚新增及清理。"""
+    body = ["DELIMITER $$", f"CREATE PROCEDURE {procedure}()", "BEGIN", "  DECLARE bad BIGINT DEFAULT 0;"]
     for msg, sql in VERIFY_CHECKS:
         # VERIFY_CHECKS 里存的已经是完整的 SELECT 语句，这里只补 INTO 变量
         body.append("  %s INTO bad;" % sql.replace("\n", " "))
@@ -746,18 +814,18 @@ def main():
     ap.add_argument("--days", type=int, help="补最近 N 天（默认从库内最后一张订单续写到现在）")
     ap.add_argument("--start", help="起始时间，如 2026-10-29 或 '2026-10-29 15:30'")
     ap.add_argument("--end", help="结束时间，默认当前时刻")
-    ap.add_argument("--dry-run", action="store_true", help="只打印 SQL，不写库")
+    ap.add_argument("--dry-run", action="store_true", help="导出 SQL，不写库")
     ap.add_argument("--no-verify", action="store_true", help="跳过写入前自检")
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "wms_gen.sql"),
                     help="SQL 输出路径（默认系统临时目录下的 wms_gen.sql）")
     args = ap.parse_args()
 
-    now = dt.datetime.now().replace(second=0, microsecond=0)
+    now = dt.datetime.now().replace(microsecond=0)
+    cutoff = now - dt.timedelta(days=RETENTION_DAYS)
     db = Db(load_config())
 
-    end = parse_when(args.end) if args.end else now
-    if end > now:
-        end = now
+    current_minute = now.replace(second=0)
+    end = min(parse_when(args.end), current_minute) if args.end else current_minute
 
     if args.start:
         start = parse_when(args.start)
@@ -779,52 +847,51 @@ def main():
         else:
             start = resume
 
-    if start >= end - dt.timedelta(minutes=5):
-        print("数据已是最新（最后一单 %s），无需生成。" % db.scalar("SELECT MAX(pay_time) FROM `order`", "-"))
-        return 0
-
-    print("生成区间：%s  →  %s" % (ts(start), ts(end)))
-    g = Gen(db, start, end)
-    stmts = g.run()
-
+    start = max(start, cutoff)
+    stmts, counts = [], {}
+    if start < end - dt.timedelta(minutes=5):
+        print("生成区间：%s  →  %s" % (ts(start), ts(end)))
+        g = Gen(db, start, end)
+        stmts, counts = g.run(), g.counts
     if not stmts:
-        print("该区间内没有可生成的营业时段（营业时间 09:00–23:30），未写入。")
-        return 0
+        print("本次没有可新增的订单。")
+    print("清理早于 %s 的业务数据。" % ts(cutoff))
 
+    procedure = None if args.no_verify else f"wms_gen_verify_{uuid.uuid4().hex}"
+    script = ["SET NAMES utf8mb4;"]
+    if procedure:
+        script.append(verify_block(procedure))
+    script.extend(["START TRANSACTION;", *stmts, retention_sql(cutoff)])
+    if procedure:
+        script.append(f"CALL {procedure}();")
+    script.append("COMMIT;")
+    if procedure:
+        script.append(f"DROP PROCEDURE {procedure};")
+    sql = "\n".join(script) + "\n"
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write("SET NAMES utf8mb4;\n")
-        if not args.no_verify:
-            f.write(verify_block() + "\n")
-        f.write("SET autocommit=0;\n")
-        for s in stmts:
-            f.write(s + "\n")
-        if not args.no_verify:
-            f.write("CALL wms_gen_verify();\n")
-        f.write("COMMIT;\n")
-        if not args.no_verify:
-            f.write("DROP PROCEDURE wms_gen_verify;\n")
+        f.write(sql)
 
     if args.dry_run:
-        print("--dry-run：SQL 已写入 %s，共 %d 条语句，未执行。" % (args.out, len(stmts)))
-        for k, v in sorted(g.counts.items(), key=lambda x: -x[1]):
+        print("--dry-run：新增和清理 SQL 已写入 %s，未执行。" % args.out)
+        for k, v in sorted(counts.items(), key=lambda x: -x[1]):
             print("   %-14s +%d" % (k, v))
         return 0
 
-    p = db.run_script(args.out)
+    p = db.run_script(sql)
     if p.returncode != 0:
         err = (p.stderr or "").strip()
         # 自检失败会让脚本中断在 DROP 之前，这里补一次清理，保持库内无残留
-        if not args.no_verify:
+        if procedure:
             try:
-                db.query("DROP PROCEDURE IF EXISTS wms_gen_verify")
+                db.query(f"DROP PROCEDURE IF EXISTS {procedure}")
             except Exception:
                 pass
         print("\n写入失败，事务已回滚：", file=sys.stderr)
         print(err, file=sys.stderr)
         return 1
 
-    print("写入完成，自检%s。" % ("已通过" if not args.no_verify else "已跳过"))
-    for k, v in sorted(g.counts.items(), key=lambda x: -x[1]):
+    print("新增及清理已提交，自检%s。" % ("已通过" if not args.no_verify else "已跳过"))
+    for k, v in sorted(counts.items(), key=lambda x: -x[1]):
         print("   %-14s +%d" % (k, v))
 
     total = db.scalar("SELECT COUNT(*) FROM `order`")

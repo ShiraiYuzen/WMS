@@ -302,8 +302,8 @@ mysqldump -u"$WMS_DB_USER" -p --default-character-set=utf8mb4 \
 静态快照会过期：过几天「今天 / 近 7 天」就是空的。不要手改时间戳，那会让 `pick_duration_sec` 这类派生字段对不上。应该续写数据：
 
 ```bash
-./tools/gen-demo.sh                    # 续写到当前分钟
-./tools/gen-demo.sh --dry-run          # 只打印 SQL，不写库
+./tools/gen-demo.sh                    # 续写到当前分钟，并清理 30 天前的数据
+./tools/gen-demo.sh --dry-run          # 导出新增和清理 SQL，不写库
 ./tools/gen-demo.sh --days 3           # 补最近 3 天
 ./tools/gen-demo.sh --start "2026-11-01 09:00" --end "2026-11-03 18:00"
 
@@ -312,7 +312,9 @@ mysqldump -u"$WMS_DB_USER" -p --default-character-set=utf8mb4 \
 tools\一键生成演示数据.bat              # Windows
 ```
 
-生成器只追加。提交一批之前，它在同一事务里建一个临时存储过程，校验 11 条不变量。任何一条不通过就抛 `SQLSTATE '45000'`，整批回滚：
+生成器每次运行都按运行时刻保留最近 30 天的业务数据，包括种子数据。没有可新增的订单时也会清理。跨过截止时间的波次和交接关联记录会一起保留，避免拆散单据。承运商、员工、库位、SKU 和账号继续作为演示主数据使用。请在演示库运行此工具。
+
+新增和清理在同一事务内提交。提交前调用存储过程校验以下 11 条不变量，任何一条不通过就抛 `SQLSTATE '45000'`，整批回滚。
 
 | # | 不变量 | 防止 |
 | --- | --- | --- |

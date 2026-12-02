@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # WMS v5 演示数据一键生成器（gen-demo-data.py 的薄封装）
 #
-#   ./tools/gen-demo.sh                 续写数据到现在（已是最新则不做任何事）
+#   ./tools/gen-demo.sh                 续写数据到现在，并清理 30 天前的业务数据
 #   ./tools/gen-demo.sh --days 3        补最近 3 天
-#   ./tools/gen-demo.sh --dry-run       只打印 SQL，不写库
+#   ./tools/gen-demo.sh --dry-run       导出 SQL，不写库
 #   ./tools/gen-demo.sh --start "2026-10-21 09:00:00" --end "2026-10-25 18:00:00"
 #   ./tools/gen-demo.sh --no-verify     跳过内置校验（不推荐）
 #
