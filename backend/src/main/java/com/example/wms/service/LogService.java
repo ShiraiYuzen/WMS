@@ -3,6 +3,7 @@ package com.example.wms.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.wms.dto.PageResult;
+import com.example.wms.service.support.BizNumbers;
 import com.example.wms.entity.OperationLog;
 import com.example.wms.mapper.OperationLogMapper;
 import tools.jackson.core.type.TypeReference;
@@ -36,16 +37,18 @@ public class LogService {
     public PageResult<Map<String, Object>> page(String bizType, String bizNo, String operatorNo,
                                                 int pageNum, int pageSize) {
         LambdaQueryWrapper<OperationLog> q = new LambdaQueryWrapper<>();
-        if (notBlank(bizType)) {
+        if (BizNumbers.notBlank(bizType)) {
             q.eq(OperationLog::getBizType, bizType);
         }
-        if (notBlank(bizNo)) {
+        if (BizNumbers.notBlank(bizNo)) {
             q.like(OperationLog::getBizNo, bizNo.trim());
         }
-        if (notBlank(operatorNo)) {
+        if (BizNumbers.notBlank(operatorNo)) {
             q.eq(OperationLog::getOperatorNo, operatorNo);
         }
         q.orderByDesc(OperationLog::getOperateTime).orderByDesc(OperationLog::getId);
+        pageNum = PageResult.clampPageNum(pageNum);
+        pageSize = PageResult.clampPageSize(pageSize);
         Page<OperationLog> page = operationLogMapper.selectPage(new Page<>(pageNum, pageSize), q);
         return new PageResult<>(toMaps(page.getRecords()), page.getTotal(), pageNum, pageSize);
     }
@@ -58,7 +61,4 @@ public class LogService {
         return rows;
     }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }

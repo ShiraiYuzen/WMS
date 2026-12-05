@@ -3,6 +3,7 @@ package com.example.wms.config;
 import com.example.wms.common.LoginUser;
 import com.example.wms.dto.LoginResponse;
 import org.springframework.stereotype.Component;
+import com.example.wms.common.StatusCodes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -35,7 +36,7 @@ public class TokenService {
     public LoginResponse issue(String employeeNo, String employeeName, String role, String team) {
         long loginTime = System.currentTimeMillis();
         long expireTime = loginTime + TOKEN_TTL_MILLIS;
-        String r = role == null || role.isBlank() ? "PICKER" : role;
+        String r = role == null || role.isBlank() ? StatusCodes.Role.PICKER : role;
         String raw = employeeNo + ":" + UUID.randomUUID() + ":" + expireTime + ":" + r;
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
         sessions.put(token, new Session(new LoginUser(employeeNo, employeeName, r, team), expireTime));

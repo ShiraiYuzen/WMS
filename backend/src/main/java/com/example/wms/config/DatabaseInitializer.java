@@ -58,7 +58,12 @@ public class DatabaseInitializer implements ApplicationRunner {
             populator.setContinueOnError(false);
             DatabasePopulatorUtils.execute(populator, dataSource);
             log.info("schema.sql 执行完成（建表，幂等）");
+        } catch (Exception e) {
+            log.error("schema.sql 执行失败", e);
+            throw new IllegalStateException("schema.sql 执行失败，拒绝以空/损坏库继续启动", e);
+        }
 
+        try {
             if (needSeed()) {
                 ClassPathResource seed = new ClassPathResource("seed.sql");
                 if (seed.exists()) {
@@ -70,8 +75,10 @@ public class DatabaseInitializer implements ApplicationRunner {
                 }
             }
         } catch (Exception e) {
-            log.error("schema.sql 执行失败", e);
+            log.error("seed.sql 执行失败", e);
+            throw new IllegalStateException("seed.sql 执行失败，拒绝以空库继续启动", e);
         }
+
         migrateLegacyPasswords();
     }
 

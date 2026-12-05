@@ -249,7 +249,7 @@ function rowClass({ row }) {
 async function onClaim(w) {
   claiming.value = w.waveNo
   try {
-    await reviewApi.claim(w.waveNo, app.currentUser.employeeNo, app.currentUser.employeeName)
+    await reviewApi.claim(w.waveNo)
     ElMessage.success(`已认领波次 ${w.waveNo}`)
     await refreshAll()
     router.push('/review')

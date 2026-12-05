@@ -4,6 +4,7 @@ import com.example.wms.common.Dict;
 import com.example.wms.common.SqlSupport;
 import com.example.wms.service.support.BizNumbers;
 import org.springframework.stereotype.Component;
+import com.example.wms.common.StatusCodes;
 
 import java.time.LocalDate;
 import java.util.*;
@@ -72,10 +73,9 @@ public class Stats {
     public Map<String, Object> overview(String start, String end) {
         // 任务：仅已完成/异常，按完成时间（或创建时间）落在区间
         List<Object> ta = new ArrayList<>();
-        Map<String, Object> taskAgg = sql.one(                "SELECT COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec, " +
-                        "COALESCE(SUM(should_qty),0) shouldQty, COALESCE(SUM(shortage_qty),0) shortage, COUNT(*) cnt " +
-                        "FROM pick_task WHERE status IN ('FINISHED','EXCEPTION')" + rangeEff(start, end, ta),
-                ta.toArray());
+        ta.add(StatusCodes.PickTask.FINISHED);
+        ta.add(StatusCodes.PickTask.EXCEPTION);
+        Map<String, Object> taskAgg = sql.one("SELECT COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec, COALESCE(SUM(should_qty),0) shouldQty, COALESCE(SUM(shortage_qty),0) shortage, COUNT(*) cnt FROM pick_task WHERE status IN (?,?)" + rangeEff(start, end, ta), ta.toArray());
         double pickedQty = taskAgg == null ? 0 : BizNumbers.d(taskAgg.get("picked"));
         double pickSeconds = taskAgg == null ? 0 : BizNumbers.d(taskAgg.get("sec"));
         double shouldQty = taskAgg == null ? 0 : BizNumbers.d(taskAgg.get("shouldQty"));
@@ -84,31 +84,30 @@ public class Stats {
 
         // 复核：按完成时间（或创建时间）落在区间
         List<Object> ra = new ArrayList<>();
-        Map<String, Object> revAgg = sql.one(                "SELECT COUNT(*) total, SUM(CASE WHEN status='PASS' THEN 1 ELSE 0 END) passCnt, " +
-                        "SUM(CASE WHEN status='DIFF' THEN 1 ELSE 0 END) diffCnt " +
-                        "FROM review WHERE 1=1" + rangeEff(start, end, ra),
-                ra.toArray());
+        ra.add(StatusCodes.Review.PASS);
+        ra.add(StatusCodes.Review.DIFF);
+        Map<String, Object> revAgg = sql.one("SELECT COUNT(*) total, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) passCnt, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) diffCnt FROM review WHERE 1=1" + rangeEff(start, end, ra), ra.toArray());
         long reviewTotal = revAgg == null ? 0 : BizNumbers.i(revAgg.get("total"));
         long passCount = revAgg == null ? 0 : BizNumbers.i(revAgg.get("passCnt"));
         long diffCount = revAgg == null ? 0 : BizNumbers.i(revAgg.get("diffCnt"));
 
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("totalOrders", sql.count( "SELECT COUNT(*) FROM `order`"));
-        r.put("pendingOrders", sql.count( "SELECT COUNT(*) FROM `order` WHERE status='CREATED'"));
-        r.put("pooledOrders", sql.count( "SELECT COUNT(*) FROM `order` WHERE status='POOLED'"));
+        r.put("pendingOrders", sql.count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.CREATED));
+        r.put("pooledOrders", sql.count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.POOLED));
         r.put("totalWaves", sql.count( "SELECT COUNT(*) FROM wave"));
-        r.put("workingWaves", sql.count(                "SELECT COUNT(*) FROM wave WHERE status IN ('ASSIGNED','PICKING','REVIEWING')"));
-        r.put("finishedWaves", sql.count(                "SELECT COUNT(*) FROM wave WHERE status IN ('HANDOVERED','CLOSED')"));
+        r.put("workingWaves", sql.count("SELECT COUNT(*) FROM wave WHERE status IN (?,?,?)", StatusCodes.Wave.ASSIGNED, StatusCodes.Wave.PICKING, StatusCodes.Wave.REVIEWING));
+        r.put("finishedWaves", sql.count("SELECT COUNT(*) FROM wave WHERE status IN (?,?)", StatusCodes.Wave.HANDOVERED, StatusCodes.Wave.CLOSED));
         r.put("pickedQty", Math.round(pickedQty));
-        r.put("outboundOrders", sql.count( "SELECT COUNT(*) FROM `order` WHERE status='OUTBOUND'"));
-        r.put("handedPackages", sql.count(                "SELECT COALESCE(SUM(package_count),0) FROM handover WHERE status='CONFIRMED'"));
+        r.put("outboundOrders", sql.count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.OUTBOUND));
+        r.put("handedPackages", sql.count("SELECT COALESCE(SUM(package_count),0) FROM handover WHERE status=?", StatusCodes.Handover.CONFIRMED));
         double pickEfficiency = pickSeconds > 0 ? round(pickedQty * 3600d / pickSeconds, 2) : 0d;
         r.put("pickEfficiency", pickEfficiency);
         r.put("avgPickDurationSec", taskCount > 0 ? round(pickSeconds / taskCount, 2) : 0d);
         r.put("errorRate", reviewTotal > 0 ? round((double) diffCount / reviewTotal, 4) : 0d);
         r.put("shortageRate", shouldQty > 0 ? round(shortageQty / shouldQty, 4) : 0d);
         r.put("reviewPassRate", reviewTotal > 0 ? round((double) passCount / reviewTotal, 4) : 0d);
-        r.put("pendingShortageCount", sql.count( "SELECT COUNT(*) FROM shortage WHERE status='PENDING'"));
+        r.put("pendingShortageCount", sql.count("SELECT COUNT(*) FROM shortage WHERE status=?", StatusCodes.Shortage.PENDING));
         r.put("alerts", alerts(pickEfficiency, BizNumbers.d(r.get("errorRate")), BizNumbers.d(r.get("shortageRate")),
                 BizNumbers.d(r.get("avgPickDurationSec"))));
         return r;
@@ -192,9 +191,9 @@ public class Stats {
         // 拣货维度按「完成日」统计实际产出与耗时：拿 wave.total_qty 当件数是计划量，
         // 波次还没拣完也算进去，效率会被摊成 0。
         List<Object> ta = new ArrayList<>();
-        for (Map<String, Object> t : sql.list(                "SELECT LEFT(COALESCE(finish_time, create_time),10) k, COALESCE(SUM(shortage_qty),0) shortage, " +
-                        "COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec " +
-                        "FROM pick_task WHERE status IN ('FINISHED','EXCEPTION')" +
+        ta.add(StatusCodes.PickTask.FINISHED);
+        ta.add(StatusCodes.PickTask.EXCEPTION);
+        for (Map<String, Object> t : sql.list("SELECT LEFT(COALESCE(finish_time, create_time),10) k, COALESCE(SUM(shortage_qty),0) shortage, COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec FROM pick_task WHERE status IN (?,?)" +
                         rangeEff(startDate.toString(), endDate.toString(), ta) +
                         " GROUP BY LEFT(COALESCE(finish_time, create_time),10)", ta.toArray())) {
             Map<String, Object> b = buckets.get(BizNumbers.str(t.get("k")));
@@ -206,9 +205,9 @@ public class Stats {
         }
 
         List<Object> ra = new ArrayList<>();
-        for (Map<String, Object> rv : sql.list(                "SELECT LEFT(COALESCE(finish_time, create_time),10) k, COUNT(*) total, " +
-                        "SUM(CASE WHEN status='DIFF' THEN 1 ELSE 0 END) diff " +
-                        "FROM review WHERE status<>'WAITING'" +
+        ra.add(StatusCodes.Review.DIFF);
+        ra.add(StatusCodes.Review.WAITING);
+        for (Map<String, Object> rv : sql.list("SELECT LEFT(COALESCE(finish_time, create_time),10) k, COUNT(*) total, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) diff FROM review WHERE status<>?" +
                         rangeEff(startDate.toString(), endDate.toString(), ra) +
                         " GROUP BY LEFT(COALESCE(finish_time, create_time),10)", ra.toArray())) {
             Map<String, Object> b = buckets.get(BizNumbers.str(rv.get("k")));
@@ -240,11 +239,7 @@ public class Stats {
             b.put("_durSum", BizNumbers.d(w.get("dur")));
         }
 
-        for (Map<String, Object> t : sql.list(                "SELECT substr(COALESCE(finish_time, create_time),12,2) k, COALESCE(SUM(shortage_qty),0) shortage, " +
-                        "COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec " +
-                        "FROM pick_task WHERE status IN ('FINISHED','EXCEPTION') " +
-                        "AND LEFT(COALESCE(finish_time, create_time),10)=? " +
-                        "GROUP BY substr(COALESCE(finish_time, create_time),12,2)", d)) {
+        for (Map<String, Object> t : sql.list("SELECT substr(COALESCE(finish_time, create_time),12,2) k, COALESCE(SUM(shortage_qty),0) shortage, COALESCE(SUM(actual_qty),0) picked, COALESCE(SUM(duration_sec),0) sec FROM pick_task WHERE status IN (?,?) AND LEFT(COALESCE(finish_time, create_time),10)=? GROUP BY substr(COALESCE(finish_time, create_time),12,2)", StatusCodes.PickTask.FINISHED, StatusCodes.PickTask.EXCEPTION, d)) {
             Map<String, Object> b = buckets.get(BizNumbers.str(t.get("k")));
             if (b != null) {
                 b.put("shortageQty", BizNumbers.i(t.get("shortage")));
@@ -253,10 +248,7 @@ public class Stats {
             }
         }
 
-        for (Map<String, Object> rv : sql.list(                "SELECT substr(COALESCE(finish_time, create_time),12,2) k, COUNT(*) total, " +
-                        "SUM(CASE WHEN status='DIFF' THEN 1 ELSE 0 END) diff " +
-                        "FROM review WHERE status<>'WAITING' AND LEFT(COALESCE(finish_time, create_time),10)=? " +
-                        "GROUP BY substr(COALESCE(finish_time, create_time),12,2)", d)) {
+        for (Map<String, Object> rv : sql.list("SELECT substr(COALESCE(finish_time, create_time),12,2) k, COUNT(*) total, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) diff FROM review WHERE status<>? AND LEFT(COALESCE(finish_time, create_time),10)=? GROUP BY substr(COALESCE(finish_time, create_time),12,2)", StatusCodes.Review.DIFF, StatusCodes.Review.WAITING, d)) {
             Map<String, Object> b = buckets.get(BizNumbers.str(rv.get("k")));
             if (b != null) {
                 b.put("_reviewTotal", BizNumbers.i(rv.get("total")));
@@ -307,21 +299,21 @@ public class Stats {
     // ---------------- 员工效率 ----------------
 
     public List<Map<String, Object>> employeeEfficiency(String start, String end, String employeeNo) {
-        List<Map<String, Object>> employees = sql.list(                "SELECT * FROM employee WHERE role IN ('PICKER','REVIEWER') AND status=1 ORDER BY employee_no");
+        List<Map<String, Object>> employees = sql.list("SELECT * FROM employee WHERE role IN (?,?) AND status=1 ORDER BY employee_no", StatusCodes.Role.PICKER, StatusCodes.Role.REVIEWER);
 
         Map<String, Map<String, Object>> taskAgg = new HashMap<>();
         List<Object> ta = new ArrayList<>();
-        for (Map<String, Object> row : sql.list(                "SELECT picker_no, COUNT(*) cnt, COALESCE(SUM(actual_qty),0) qty, " +
-                        "COALESCE(SUM(duration_sec),0) sec, COALESCE(SUM(location_count),0) locs " +
-                        "FROM pick_task WHERE status IN ('FINISHED','EXCEPTION') AND picker_no IS NOT NULL" +
+        ta.add(StatusCodes.PickTask.FINISHED);
+        ta.add(StatusCodes.PickTask.EXCEPTION);
+        for (Map<String, Object> row : sql.list("SELECT picker_no, COUNT(*) cnt, COALESCE(SUM(actual_qty),0) qty, COALESCE(SUM(duration_sec),0) sec, COALESCE(SUM(location_count),0) locs FROM pick_task WHERE status IN (?,?) AND picker_no IS NOT NULL" +
                         rangeEff(start, end, ta) + " GROUP BY picker_no", ta.toArray())) {
             taskAgg.put(BizNumbers.str(row.get("pickerNo")), row);
         }
 
         Map<String, Map<String, Object>> revAgg = new HashMap<>();
         List<Object> ra = new ArrayList<>();
-        for (Map<String, Object> row : sql.list(                "SELECT reviewer_no, COUNT(*) cnt, SUM(CASE WHEN status='DIFF' THEN 1 ELSE 0 END) errs, " +
-                        "COALESCE(SUM(duration_sec),0) sec FROM review WHERE reviewer_no IS NOT NULL" +
+        ra.add(StatusCodes.Review.DIFF);
+        for (Map<String, Object> row : sql.list("SELECT reviewer_no, COUNT(*) cnt, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) errs, COALESCE(SUM(duration_sec),0) sec FROM review WHERE reviewer_no IS NOT NULL" +
                         rangeEff(start, end, ra) + " GROUP BY reviewer_no", ra.toArray())) {
             revAgg.put(BizNumbers.str(row.get("reviewerNo")), row);
         }
@@ -387,8 +379,9 @@ public class Stats {
 
     public Map<String, Object> errorRate(String start, String end) {
         List<Object> ra = new ArrayList<>();
-        Map<String, Object> agg = sql.one(                "SELECT COUNT(*) total, SUM(CASE WHEN status='PASS' THEN 1 ELSE 0 END) passCnt, " +
-                        "SUM(CASE WHEN status='DIFF' THEN 1 ELSE 0 END) diffCnt FROM review WHERE 1=1" +
+        ra.add(StatusCodes.Review.PASS);
+        ra.add(StatusCodes.Review.DIFF);
+        Map<String, Object> agg = sql.one("SELECT COUNT(*) total, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) passCnt, SUM(CASE WHEN status=? THEN 1 ELSE 0 END) diffCnt FROM review WHERE 1=1" +
                         rangeEff(start, end, ra), ra.toArray());
         long total = agg == null ? 0 : BizNumbers.i(agg.get("total"));
         long pass = agg == null ? 0 : BizNumbers.i(agg.get("passCnt"));

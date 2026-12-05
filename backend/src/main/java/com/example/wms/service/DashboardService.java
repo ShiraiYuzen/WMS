@@ -4,6 +4,7 @@ import com.example.wms.common.AuthContext;
 import com.example.wms.common.LoginUser;
 import com.example.wms.common.SqlSupport;
 import org.springframework.stereotype.Service;
+import com.example.wms.common.StatusCodes;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -24,7 +25,7 @@ public class DashboardService {
 
     public Map<String, Object> summary(int days) {
         LoginUser me = AuthContext.require();
-        boolean admin = me.hasRole("ADMIN");
+        boolean admin = me.hasRole(StatusCodes.Role.ADMIN);
 
         String end = LocalDate.now().toString();
         String start = startOf(days);
@@ -32,40 +33,40 @@ public class DashboardService {
 
         List<Map<String, Object>> pipeline = new ArrayList<>();
         pipeline.add(stage("订单汇聚",
-                count("SELECT COUNT(*) FROM `order` WHERE status='CREATED'"),
-                count("SELECT COUNT(*) FROM `order` WHERE status='POOLED'")));
+                count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.CREATED),
+                count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.POOLED)));
         pipeline.add(stage("波次生成",
-                count("SELECT COUNT(*) FROM wave WHERE status='CREATED'"),
-                count("SELECT COUNT(*) FROM wave WHERE status='ASSIGNED'")));
+                count("SELECT COUNT(*) FROM wave WHERE status=?", StatusCodes.Wave.CREATED),
+                count("SELECT COUNT(*) FROM wave WHERE status=?", StatusCodes.Wave.ASSIGNED)));
         pipeline.add(stage("拣货执行",
-                count("SELECT COUNT(*) FROM pick_task WHERE status='WAITING'"),
-                count("SELECT COUNT(*) FROM pick_task WHERE status='PICKING'")));
+                count("SELECT COUNT(*) FROM pick_task WHERE status=?", StatusCodes.PickTask.WAITING),
+                count("SELECT COUNT(*) FROM pick_task WHERE status=?", StatusCodes.PickTask.PICKING)));
         pipeline.add(stage("复核打包",
-                count("SELECT COUNT(*) FROM review WHERE status='WAITING'"),
-                count("SELECT COUNT(*) FROM review WHERE status='DIFF'")));
+                count("SELECT COUNT(*) FROM review WHERE status=?", StatusCodes.Review.WAITING),
+                count("SELECT COUNT(*) FROM review WHERE status=?", StatusCodes.Review.DIFF)));
         pipeline.add(stage("出库交接",
-                count("SELECT COUNT(*) FROM wave WHERE status='REVIEWED'"),
-                count("SELECT COUNT(*) FROM wave WHERE status='HANDOVERED'")));
+                count("SELECT COUNT(*) FROM wave WHERE status=?", StatusCodes.Wave.REVIEWED),
+                count("SELECT COUNT(*) FROM wave WHERE status=?", StatusCodes.Wave.HANDOVERED)));
 
         List<Map<String, Object>> todos = new ArrayList<>();
         if (admin || me.hasRole("WAVE_OPERATOR")) {
-            todos.add(todo("待汇聚订单", count("SELECT COUNT(*) FROM `order` WHERE status='CREATED'"), "/order", "WAVE_OPERATOR"));
-            todos.add(todo("待生成波次订单", count("SELECT COUNT(*) FROM `order` WHERE status='POOLED'"), "/wave", "WAVE_OPERATOR"));
-            todos.add(todo("待处理缺货", count("SELECT COUNT(*) FROM shortage WHERE status='PENDING'"), "/shortage", "WAVE_OPERATOR"));
+            todos.add(todo("待汇聚订单", count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.CREATED), "/order", StatusCodes.Role.WAVE_OPERATOR));
+            todos.add(todo("待生成波次订单", count("SELECT COUNT(*) FROM `order` WHERE status=?", StatusCodes.Order.POOLED), "/wave", StatusCodes.Role.WAVE_OPERATOR));
+            todos.add(todo("待处理缺货", count("SELECT COUNT(*) FROM shortage WHERE status=?", StatusCodes.Shortage.PENDING), "/shortage", StatusCodes.Role.WAVE_OPERATOR));
         }
         if (admin || me.hasRole("PICKER")) {
             long n = admin
-                    ? count("SELECT COUNT(*) FROM pick_task WHERE status IN ('WAITING','PICKING')")
-                    : count("SELECT COUNT(*) FROM pick_task WHERE status IN ('WAITING','PICKING') AND picker_no=?",
-                            me.employeeNo());
-            todos.add(todo("待拣货任务", n, "/pick", "PICKER"));
+                    ? count("SELECT COUNT(*) FROM pick_task WHERE status IN (?,?)", StatusCodes.PickTask.WAITING, StatusCodes.PickTask.PICKING)
+                    : count("SELECT COUNT(*) FROM pick_task WHERE status IN (?,?) AND picker_no=?",
+                            StatusCodes.PickTask.WAITING, StatusCodes.PickTask.PICKING, me.employeeNo());
+            todos.add(todo("待拣货任务", n, "/pick", StatusCodes.Role.PICKER));
         }
         if (admin || me.hasRole("REVIEWER")) {
             long n = admin
-                    ? count("SELECT COUNT(*) FROM review WHERE status='WAITING'")
-                    : count("SELECT COUNT(*) FROM review WHERE status='WAITING' AND reviewer_no=?", me.employeeNo());
-            todos.add(todo("待复核订单", n, "/review", "REVIEWER"));
-            todos.add(todo("待交接波次", count("SELECT COUNT(*) FROM wave WHERE status='REVIEWED'"), "/handover", "REVIEWER"));
+                    ? count("SELECT COUNT(*) FROM review WHERE status=?", StatusCodes.Review.WAITING)
+                    : count("SELECT COUNT(*) FROM review WHERE status=? AND reviewer_no=?", StatusCodes.Review.WAITING, me.employeeNo());
+            todos.add(todo("待复核订单", n, "/review", StatusCodes.Role.REVIEWER));
+            todos.add(todo("待交接波次", count("SELECT COUNT(*) FROM wave WHERE status=?", StatusCodes.Wave.REVIEWED), "/handover", StatusCodes.Role.REVIEWER));
         }
 
         Map<String, Object> r = new LinkedHashMap<>();

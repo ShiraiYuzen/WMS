@@ -2,8 +2,10 @@ package com.example.wms.controller;
 
 import com.example.wms.common.RequireRole;
 import com.example.wms.dto.ApiResult;
+import com.example.wms.dto.ShortageHandleRequest;
 import com.example.wms.dto.PageResult;
 import com.example.wms.service.ShortageService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -30,7 +32,7 @@ public class ShortageController {
 
     @RequireRole({"ADMIN", "WAVE_OPERATOR"})
     @PostMapping("/handle")
-    public ApiResult<Map<String, Object>> handle(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> handle(@RequestBody @Valid ShortageHandleRequest body) {
         return ApiResult.ok(shortageService.handle(body));
     }
 

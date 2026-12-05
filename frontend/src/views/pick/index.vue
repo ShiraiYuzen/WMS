@@ -240,7 +240,7 @@ async function onStart(row) {
   if (starting.value) return
   starting.value = row.taskNo
   try {
-    await pickApi.start(row.taskNo, row.pickerNo)
+    await pickApi.start(row.taskNo)
     ElMessage.success('已开始拣货')
     await refreshAll()
     window.__wmsRefreshBadge?.()

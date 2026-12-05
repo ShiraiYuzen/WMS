@@ -7,9 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 枚举字典（与 A 前端 mock/db.js 的 ENUMS 完全一致）。
+ * 枚举字典：状态 / 策略等 code → 中文描述。
  * - desc(group, code)：取中文描述，用于给记录补充 statusDesc/strategyDesc 等。
- * - all()：/base/enums 接口返回。
+ * - all()：由 /api/base/enums 返回，供前端下拉与标签使用。
+ * <p>状态 code 的权威常量见 {@link StatusCodes}；本类只负责展示文案。</p>
  */
 public class Dict {
 

@@ -2,8 +2,11 @@ package com.example.wms.controller;
 
 import com.example.wms.common.RequireRole;
 import com.example.wms.dto.ApiResult;
+import com.example.wms.dto.PickReportShortageRequest;
+import com.example.wms.dto.PickConfirmItemRequest;
 import com.example.wms.dto.PageResult;
 import com.example.wms.service.PickService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -26,13 +29,13 @@ public class PickController {
 
     @RequireRole({"ADMIN", "PICKER", "WAVE_OPERATOR"})
     @PostMapping("/confirm-item")
-    public ApiResult<Map<String, Object>> confirmItem(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> confirmItem(@RequestBody @Valid PickConfirmItemRequest body) {
         return ApiResult.ok(pickService.confirmItem(body));
     }
 
     @RequireRole({"ADMIN", "PICKER", "WAVE_OPERATOR"})
     @PostMapping("/report-shortage")
-    public ApiResult<Map<String, Object>> reportShortage(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> reportShortage(@RequestBody @Valid PickReportShortageRequest body) {
         return ApiResult.ok(pickService.reportShortage(body));
     }
 

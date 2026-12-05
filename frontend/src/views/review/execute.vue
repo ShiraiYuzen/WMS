@@ -454,8 +454,6 @@ async function openSubmit() {
   try {
     await reviewApi.submit({
       reviewNo,
-      reviewerNo: app.currentUser.employeeNo,
-      reviewerName: app.currentUser.employeeName,
       packMaterial: pack.packMaterial,
       packageCount: pack.packageCount,
       weight: pack.weight,

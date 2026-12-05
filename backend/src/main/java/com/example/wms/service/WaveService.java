@@ -8,7 +8,14 @@ import com.example.wms.dto.PageResult;
 import com.example.wms.service.support.BizNumbers;
 import com.example.wms.service.support.OperationLogService;
 import com.example.wms.service.support.VoAssembler;
+import com.example.wms.common.RetryOnDuplicate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import com.example.wms.common.StatusCodes;
+import com.example.wms.dto.WaveAssignRequest;
+import com.example.wms.dto.WaveBuildRequest;
 
 import java.util.*;
 
@@ -19,27 +26,27 @@ public class WaveService {
     private final BizNumbers bizNumbers;
     private final VoAssembler voAssembler;
     private final OperationLogService operationLogService;
+    private final TransactionTemplate transactionTemplate;
 
-    public WaveService(SqlSupport sql, BizNumbers bizNumbers, VoAssembler voAssembler, OperationLogService operationLogService) {
+    public WaveService(SqlSupport sql, BizNumbers bizNumbers, VoAssembler voAssembler,
+                       OperationLogService operationLogService,
+                       PlatformTransactionManager transactionManager) {
         this.sql = sql;
         this.bizNumbers = bizNumbers;
         this.voAssembler = voAssembler;
         this.operationLogService = operationLogService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
     // ---------------- 拣货员负载 ----------------
 
     public List<Map<String, Object>> pickerWorkload() {
-        List<Map<String, Object>> pickers = sql.list(
-                "SELECT * FROM employee WHERE role='PICKER' AND status=1 ORDER BY employee_no");
+        List<Map<String, Object>> pickers = sql.list("SELECT * FROM employee WHERE role=? AND status=1 ORDER BY employee_no", StatusCodes.Role.PICKER);
         List<Map<String, Object>> r = new ArrayList<>();
         for (Map<String, Object> p : pickers) {
             String no = BizNumbers.str(p.get("employeeNo"));
-            long waiting = sql.count(
-                    "SELECT COUNT(*) FROM wave WHERE picker_no=? AND status='ASSIGNED'", no);
-            long working = sql.count(
-                    "SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN ('ASSIGNED','PICKING','REVIEWING')", no);
-            long finished = sql.count(
-                    "SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN ('HANDOVERED','CLOSED')", no);
+            long waiting = sql.count("SELECT COUNT(*) FROM wave WHERE picker_no=? AND status=?", no, StatusCodes.Wave.ASSIGNED);
+            long working = sql.count("SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN (?,?,?)", no, StatusCodes.Wave.ASSIGNED, StatusCodes.Wave.PICKING, StatusCodes.Wave.REVIEWING);
+            long finished = sql.count("SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN (?,?)", no, StatusCodes.Wave.HANDOVERED, StatusCodes.Wave.CLOSED);
             Map<String, Object> o = new LinkedHashMap<>();
             o.put("pickerNo", no);
             o.put("pickerName", p.get("employeeName"));
@@ -56,10 +63,10 @@ public class WaveService {
 
     // ---------------- 预览 ----------------
 
-    public Map<String, Object> preview(Map<String, Object> body) {
-        String strategy = body == null ? null : BizNumbers.str(body.get("strategy"));
+    public Map<String, Object> preview(WaveBuildRequest body) {
+        String strategy = body == null ? null : body.getStrategy();
         if (strategy == null || strategy.isBlank()) strategy = "BY_AREA";
-        List<String> orderNos = strList(body == null ? null : body.get("orderNos"));
+        List<String> orderNos = body == null || body.getOrderNos() == null ? Collections.emptyList() : body.getOrderNos();
 
         List<Map<String, Object>> orders = candidates(orderNos);
         if (orders.isEmpty()) throw new IllegalStateException("没有符合条件的订单，无法生成波次");
@@ -99,17 +106,26 @@ public class WaveService {
 
     // ---------------- 生成 ----------------
 
-    public List<Map<String, Object>> generate(Map<String, Object> body) {
+    /**
+     * 生成波次。波次号靠 COUNT+1，并发可能撞 uk_wave_no；
+     * 每次尝试在独立事务中执行，撞号则换新号重试最多 3 次。
+     */
+    public List<Map<String, Object>> generate(WaveBuildRequest body) {
+        return RetryOnDuplicate.run(transactionTemplate, "波次号生成冲突，请稍后重试",
+                () -> generateOnce(body));
+    }
+
+    private List<Map<String, Object>> generateOnce(WaveBuildRequest body) {
         LoginUser me = AuthContext.require();
-        String strategy = body == null ? null : BizNumbers.str(body.get("strategy"));
+        String strategy = body == null ? null : body.getStrategy();
         if (strategy == null || strategy.isBlank()) strategy = "BY_AREA";
-        boolean autoAssign = body != null && Boolean.parseBoolean(BizNumbers.str(body.get("autoAssign")));
+        boolean autoAssign = body != null && Boolean.TRUE.equals(body.getAutoAssign());
         // 创建人恒为当前登录人，不再信任请求体里的 creatorNo（SEC-18）
         String creatorNo = me.employeeNo();
         String creatorName = me.employeeName() == null ? "当前用户" : me.employeeName();
-        String namePrefix = body == null ? null : BizNumbers.str(body.get("namePrefix"));
+        String namePrefix = body == null ? null : body.getNamePrefix();
         String prefix = namePrefix != null && !namePrefix.isBlank() ? namePrefix : BizNumbers.today() + " 波次";
-        List<String> orderNos = strList(body == null ? null : body.get("orderNos"));
+        List<String> orderNos = body == null || body.getOrderNos() == null ? Collections.emptyList() : body.getOrderNos();
 
         List<Map<String, Object>> orders = candidates(orderNos);
         if (orders.isEmpty()) throw new IllegalStateException("没有符合条件的订单，无法生成波次");
@@ -126,18 +142,20 @@ public class WaveService {
             String waveName = prefix + " " + String.format("%02d", gi) + "（" + g.key + "）";
             String now = BizNumbers.now();
 
-            sql.update("INSERT INTO wave (wave_no,wave_name,strategy,status,order_count,sku_count,total_qty," +
-                            "location_count,province_scope,creator_no,creator_name,create_time,has_shortage) " +
-                            "VALUES (?,?,?, 'CREATED', ?,?,?,?,?,?,?,?,0)",
-                    waveNo, waveName, strategy, g.orders.size(), g.skuCount, g.totalQty,
-                    g.locationCount, g.key, creatorNo, creatorName, now);
+            sql.update("INSERT INTO wave (wave_no,wave_name,strategy,status,order_count,sku_count,total_qty,location_count,province_scope,creator_no,creator_name,create_time,has_shortage) VALUES (?,?,?, ?, ?,?,?,?,?,?,?,?,0)", waveNo, waveName, strategy, StatusCodes.Wave.CREATED, g.orders.size(), g.skuCount, g.totalQty, g.locationCount, g.key, creatorNo, creatorName, now);
 
             int seq = 1;
             for (Map<String, Object> o : g.orders) {
                 String orderNo = BizNumbers.str(o.get("orderNo"));
                 sql.update("INSERT INTO wave_order (wave_no,order_no,seq_no) VALUES (?,?,?)",
                         waveNo, orderNo, seq++);
-                sql.update("UPDATE `order` SET status='WAVED', wave_no=? WHERE order_no=?", waveNo, orderNo);
+                int updated = sql.update(
+                        "UPDATE `order` SET status=?, wave_no=? WHERE order_no=? AND status IN (?, ?)",
+                        StatusCodes.Order.WAVED, waveNo, orderNo,
+                        StatusCodes.Order.CREATED, StatusCodes.Order.POOLED);
+                if (updated == 0) {
+                    throw new IllegalStateException("订单 " + orderNo + " 已被占用或状态不符，无法生成波次");
+                }
             }
 
             createPickTask(waveNo, g, itemsByOrder, pathSeq, now);
@@ -151,8 +169,7 @@ public class WaveService {
                 if (lightest != null) {
                     String pNo = BizNumbers.str(lightest.get("employeeNo"));
                     String pName = BizNumbers.str(lightest.get("employeeName"));
-                    sql.update("UPDATE wave SET picker_no=?, picker_name=?, status='ASSIGNED', assign_time=? WHERE wave_no=?",
-                            pNo, pName, BizNumbers.now(), waveNo);
+                    sql.update("UPDATE wave SET picker_no=?, picker_name=?, status=?, assign_time=? WHERE wave_no=?", pNo, pName, StatusCodes.Wave.ASSIGNED, BizNumbers.now(), waveNo);
                     sql.update("UPDATE pick_task SET picker_no=?, picker_name=? WHERE wave_no=?", pNo, pName, waveNo);
                 }
             }
@@ -163,6 +180,7 @@ public class WaveService {
         for (String no : created) result.add(voAssembler.waveVo(no));
         return result;
     }
+
 
     private void createPickTask(String waveNo, Group g, Map<String, List<Map<String, Object>>> itemsByOrder,
                                 Map<String, Integer> pathSeq, String now) {
@@ -205,31 +223,22 @@ public class WaveService {
             path.append(loc);
         }
 
-        sql.update("INSERT INTO pick_task (task_no,wave_no,status,item_count,finished_count,location_count," +
-                        "should_qty,actual_qty,shortage_qty,order_count,path_text,create_time) " +
-                        "VALUES (?,?, 'WAITING', ?,0,?,?,0,0,?,?,?)",
-                taskNo, waveNo, items.size(), locs.size(), shouldQty, g.orders.size(), path.toString(), now);
+        sql.update("INSERT INTO pick_task (task_no,wave_no,status,item_count,finished_count,location_count,should_qty,actual_qty,shortage_qty,order_count,path_text,create_time) VALUES (?,?, ?, ?,0,?,?,0,0,?,?,?)", taskNo, waveNo, StatusCodes.PickTask.WAITING, items.size(), locs.size(), shouldQty, g.orders.size(), path.toString(), now);
 
         int seq = 1;
         for (Map<String, Object> m : items) {
             @SuppressWarnings("unchecked")
             Set<String> rel = (Set<String>) m.get("related");
-            sql.update("INSERT INTO pick_item (task_no,wave_no,seq_no,location_code,sku_code,sku_name,spec," +
-                            "unit,should_qty,actual_qty,shortage_qty,status,related_order_nos) VALUES (?,?,?,?,?,?,?,?,?,0,0,'PENDING',?)",
-                    taskNo, waveNo, seq++, m.get("locationCode"), m.get("skuCode"), m.get("skuName"),
-                    m.get("spec"), m.get("unit"), m.get("shouldQty"), String.join(",", rel));
+            sql.update("INSERT INTO pick_item (task_no,wave_no,seq_no,location_code,sku_code,sku_name,spec,unit,should_qty,actual_qty,shortage_qty,status,related_order_nos) VALUES (?,?,?,?,?,?,?,?,?,0,0,?,?)", taskNo, waveNo, seq++, m.get("locationCode"), m.get("skuCode"), m.get("skuName"), m.get("spec"), m.get("unit"), m.get("shouldQty"), StatusCodes.PickItem.PENDING, String.join(",", rel));
         }
     }
 
     private Map<String, Object> lightestPicker() {
-        List<Map<String, Object>> pickers = sql.list(
-                "SELECT employee_no, employee_name FROM employee WHERE role='PICKER' AND status=1");
+        List<Map<String, Object>> pickers = sql.list("SELECT employee_no, employee_name FROM employee WHERE role=? AND status=1", StatusCodes.Role.PICKER);
         Map<String, Object> best = null;
         long bestLoad = Long.MAX_VALUE;
         for (Map<String, Object> p : pickers) {
-            long load = sql.count(
-                    "SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN ('ASSIGNED','PICKING','REVIEWING')",
-                    BizNumbers.str(p.get("employeeNo")));
+            long load = sql.count("SELECT COUNT(*) FROM wave WHERE picker_no=? AND status IN (?,?,?)", BizNumbers.str(p.get("employeeNo")), StatusCodes.Wave.ASSIGNED, StatusCodes.Wave.PICKING, StatusCodes.Wave.REVIEWING);
             if (load < bestLoad) {
                 bestLoad = load;
                 best = p;
@@ -240,25 +249,26 @@ public class WaveService {
 
     // ---------------- 指派 ----------------
 
-    public Map<String, Object> assign(Map<String, Object> body) {
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> assign(WaveAssignRequest body) {
         LoginUser me = AuthContext.require();
-        String waveNo = BizNumbers.str(body.get("waveNo"));
-        String pickerNo = BizNumbers.str(body.get("pickerNo"));
+        if (body == null) throw new IllegalArgumentException("请求体不能为空");
+        String waveNo = body.getWaveNo();
+        String pickerNo = body.getPickerNo();
         if (waveNo == null || pickerNo == null) throw new IllegalArgumentException("缺少波次号或拣货员");
         Map<String, Object> w = sql.one( "SELECT * FROM wave WHERE wave_no=?", waveNo);
         if (w == null) throw new IllegalArgumentException("波次不存在");
         String st = BizNumbers.str(w.get("status"));
-        if (!"CREATED".equals(st) && !"ASSIGNED".equals(st)) {
+        if (!StatusCodes.Wave.CREATED.equals(st) && !StatusCodes.Wave.ASSIGNED.equals(st)) {
             throw new IllegalStateException("只有「待分配 / 已分配」的波次可以改派拣货员");
         }
         Map<String, Object> picker = sql.one( "SELECT * FROM employee WHERE employee_no=?", pickerNo);
         if (picker == null) throw new IllegalArgumentException("拣货员不存在");
-        if (!"PICKER".equals(BizNumbers.str(picker.get("role")))) {
+        if (!StatusCodes.Role.PICKER.equals(BizNumbers.str(picker.get("role")))) {
             throw new IllegalArgumentException(BizNumbers.str(picker.get("employeeName")) + " 不是拣货员");
         }
         String pickerName = BizNumbers.str(picker.get("employeeName"));
-        sql.update("UPDATE wave SET picker_no=?, picker_name=?, status='ASSIGNED', assign_time=? WHERE wave_no=?",
-                pickerNo, pickerName, BizNumbers.now(), waveNo);
+        sql.update("UPDATE wave SET picker_no=?, picker_name=?, status=?, assign_time=? WHERE wave_no=?", pickerNo, pickerName, StatusCodes.Wave.ASSIGNED, BizNumbers.now(), waveNo);
         sql.update("UPDATE pick_task SET picker_no=?, picker_name=? WHERE wave_no=?", pickerNo, pickerName, waveNo);
         operationLogService.log("WAVE", waveNo, "WAVE_ASSIGN", "分配拣货员", me.employeeNo(), me.employeeName(), me.role(),
                 "拣货员=" + pickerName);
@@ -269,25 +279,26 @@ public class WaveService {
         LoginUser me = AuthContext.require();
         Map<String, Object> w = sql.one( "SELECT * FROM wave WHERE wave_no=?", waveNo);
         if (w == null) throw new IllegalArgumentException("波次不存在");
-        if (!"HANDOVERED".equals(BizNumbers.str(w.get("status")))) {
+        if (!StatusCodes.Wave.HANDOVERED.equals(BizNumbers.str(w.get("status")))) {
             throw new IllegalStateException("只有「已出库交接」的波次可以归档");
         }
-        sql.update("UPDATE wave SET status='CLOSED' WHERE wave_no=?", waveNo);
+        sql.update("UPDATE wave SET status=? WHERE wave_no=?", StatusCodes.Wave.CLOSED, waveNo);
         operationLogService.log("WAVE", waveNo, "WAVE_CLOSE", "归档波次", me.employeeNo(), me.employeeName(), me.role(), "波次归档");
         return voAssembler.waveVo(waveNo);
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> cancel(String waveNo) {
         LoginUser me = AuthContext.require();
         Map<String, Object> w = sql.one( "SELECT * FROM wave WHERE wave_no=?", waveNo);
         if (w == null) throw new IllegalArgumentException("波次不存在");
         String st = BizNumbers.str(w.get("status"));
-        if (!"CREATED".equals(st) && !"ASSIGNED".equals(st)) {
+        if (!StatusCodes.Wave.CREATED.equals(st) && !StatusCodes.Wave.ASSIGNED.equals(st)) {
             throw new IllegalStateException("只有「待分配 / 已分配」的波次可以取消");
         }
         List<Map<String, Object>> rels = sql.list(
                 "SELECT order_no FROM wave_order WHERE wave_no=?", waveNo);
-        sql.update("UPDATE `order` SET status='POOLED', wave_no=NULL WHERE wave_no=? AND status='WAVED'", waveNo);
+        sql.update("UPDATE `order` SET status=?, wave_no=NULL WHERE wave_no=? AND status=?", StatusCodes.Order.POOLED, waveNo, StatusCodes.Order.WAVED);
         sql.update("DELETE FROM wave_order WHERE wave_no=?", waveNo);
         List<String> taskNos = new ArrayList<>();
         for (Map<String, Object> t : sql.list(
@@ -298,7 +309,7 @@ public class WaveService {
         for (String taskNo : taskNos) {
             sql.update("DELETE FROM pick_item WHERE task_no=?", taskNo);
         }
-        sql.update("UPDATE wave SET status='CANCELLED' WHERE wave_no=?", waveNo);
+        sql.update("UPDATE wave SET status=? WHERE wave_no=?", StatusCodes.Wave.CANCELLED, waveNo);
         operationLogService.log("WAVE", waveNo, "WAVE_CANCEL", "取消波次", me.employeeNo(), me.employeeName(), me.role(),
                 "退回 " + rels.size() + " 笔订单至订单池");
         return voAssembler.waveVo(waveNo);
@@ -318,21 +329,27 @@ public class WaveService {
 
         StringBuilder q = new StringBuilder("SELECT * FROM wave WHERE 1=1");
         List<Object> args = new ArrayList<>();
-        if (notBlank(waveNo)) {
+        if (BizNumbers.notBlank(waveNo)) {
             q.append(" AND (wave_no LIKE ? OR wave_name LIKE ?)");
             String k = "%" + waveNo.trim() + "%";
             args.add(k); args.add(k);
         }
-        if (notBlank(status)) { q.append(" AND status=?"); args.add(status); }
-        if (notBlank(strategy)) { q.append(" AND strategy=?"); args.add(strategy); }
-        if (notBlank(pickerNo)) { q.append(" AND picker_no=?"); args.add(pickerNo); }
+        if (BizNumbers.notBlank(status)) { q.append(" AND status=?"); args.add(status); }
+        if (BizNumbers.notBlank(strategy)) { q.append(" AND strategy=?"); args.add(strategy); }
+        if (BizNumbers.notBlank(pickerNo)) { q.append(" AND picker_no=?"); args.add(pickerNo); }
         if (Boolean.TRUE.equals(onlyWorking)) {
-            q.append(" AND status IN ('ASSIGNED','PICKING','REVIEWING')");
+            q.append(" AND status IN (?,?,?)");
+            args.add(StatusCodes.Wave.ASSIGNED);
+            args.add(StatusCodes.Wave.PICKING);
+            args.add(StatusCodes.Wave.REVIEWING);
         }
         if (Boolean.TRUE.equals(onlyShortage)) {
             q.append(" AND has_shortage=1");
         }
-        q.append(" ORDER BY CASE WHEN status IN ('ASSIGNED','PICKING','REVIEWING') THEN 0 ELSE 1 END, create_time DESC, id DESC");
+        q.append(" ORDER BY CASE WHEN status IN (?,?,?) THEN 0 ELSE 1 END, create_time DESC, id DESC");
+        args.add(StatusCodes.Wave.ASSIGNED);
+        args.add(StatusCodes.Wave.PICKING);
+        args.add(StatusCodes.Wave.REVIEWING);
 
         Map<String, Object> pg = this.sql.page(q.toString(), pageNum, pageSize, args.toArray());
         @SuppressWarnings("unchecked")
@@ -368,9 +385,12 @@ public class WaveService {
         if (orderNos != null && !orderNos.isEmpty()) {
             q.append("order_no IN (").append(String.join(",", Collections.nCopies(orderNos.size(), "?"))).append(")");
             args.addAll(orderNos);
-            q.append(" AND status IN ('CREATED','POOLED')");
+            q.append(" AND status IN (?,?)");
+            args.add(StatusCodes.Order.CREATED);
+            args.add(StatusCodes.Order.POOLED);
         } else {
-            q.append("status='POOLED'");
+            q.append("status=?");
+            args.add(StatusCodes.Order.POOLED);
         }
         q.append(" ORDER BY CASE priority WHEN 'URGENT' THEN 0 ELSE 1 END, pay_time ASC");
         return this.sql.list(q.toString(), args.toArray());
@@ -408,10 +428,10 @@ public class WaveService {
     }
 
     private List<Group> buildGroups(List<Map<String, Object>> candidates, String strategy,
-                                    Map<String, Object> body, Map<String, List<Map<String, Object>>> itemsByOrder) {
-        int maxOrders = intOr(body == null ? null : body.get("maxOrdersPerWave"), 12);
-        int maxSkus = intOr(body == null ? null : body.get("maxSkusPerWave"), 30);
-        int maxQty = intOr(body == null ? null : body.get("maxQtyPerWave"), 120);
+                                    WaveBuildRequest body, Map<String, List<Map<String, Object>>> itemsByOrder) {
+        int maxOrders = BizNumbers.intOr(body == null ? null : body.getMaxOrdersPerWave(), 12);
+        int maxSkus = BizNumbers.intOr(body == null ? null : body.getMaxSkusPerWave(), 30);
+        int maxQty = BizNumbers.intOr(body == null ? null : body.getMaxQtyPerWave(), 120);
 
         Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
         for (Map<String, Object> o : candidates) {
@@ -477,30 +497,8 @@ public class WaveService {
         return m;
     }
 
-    private static int intOr(Object o, int def) {
-        if (o == null) return def;
-        if (o instanceof Number n) return n.intValue();
-        try {
-            int v = Integer.parseInt(String.valueOf(o));
-            return v > 0 ? v : def;
-        } catch (Exception e) {
-            return def;
-        }
-    }
 
-    @SuppressWarnings("unchecked")
-    private static List<String> strList(Object o) {
-        if (o instanceof List<?> list) {
-            List<String> r = new ArrayList<>();
-            for (Object x : list) if (x != null) r.add(String.valueOf(x));
-            return r;
-        }
-        return Collections.emptyList();
-    }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }
 
 

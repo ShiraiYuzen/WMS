@@ -393,7 +393,7 @@ function openGenerate() {
 async function doPreview() {
   previewLoading.value = true
   try {
-    preview.value = await waveApi.preview({ ...genForm.value, creatorNo: app.currentUser.employeeNo })
+    preview.value = await waveApi.preview({ ...genForm.value })
     genStep.value = 1
   } finally {
     previewLoading.value = false
@@ -404,9 +404,7 @@ async function doGenerate() {
   generating.value = true
   try {
     createdWaves.value = await waveApi.generate({
-      ...genForm.value,
-      creatorNo: app.currentUser.employeeNo,
-      creatorName: app.currentUser.employeeName
+      ...genForm.value
     })
     genStep.value = 2
     await refreshAll()
@@ -435,9 +433,7 @@ function openAssign(row) {
 async function doAssign() {
   await waveApi.assign({
     waveNo: assignTarget.value.waveNo,
-    pickerNo: assignPickerNo.value,
-    operatorNo: app.currentUser.employeeNo,
-    operatorName: app.currentUser.employeeName
+    pickerNo: assignPickerNo.value
   })
   ElMessage.success('已分配拣货员')
   assignVisible.value = false

@@ -51,7 +51,8 @@ export const pickApi = {
   page: (params) => get('/pick/page', params),
   detail: (taskNo) => get(`/pick/${taskNo}`),
   myTasks: (pickerNo) => get('/pick/my-tasks', { pickerNo }),
-  start: (taskNo, pickerNo) => post(`/pick/${taskNo}/start`, null, { pickerNo }),
+  /** 操作人取自服务端会话，不要再传 pickerNo */
+  start: (taskNo) => post(`/pick/${taskNo}/start`),
   confirmItem: (data) => post('/pick/confirm-item', data),
   reportShortage: (data) => post('/pick/report-shortage', data),
   finish: (taskNo) => post(`/pick/${taskNo}/finish`)
@@ -73,8 +74,8 @@ export const reviewApi = {
   page: (params) => get('/review/page', params),
   detail: (reviewNo) => get(`/review/${reviewNo}`),
   pendingWaves: () => get('/review/pending-waves'),
-  claim: (waveNo, reviewerNo, reviewerName) =>
-    post('/review/claim', null, { waveNo, reviewerNo, reviewerName }),
+  /** 操作人取自服务端会话，不要再传 reviewerNo / reviewerName */
+  claim: (waveNo) => post('/review/claim', null, { waveNo }),
   submit: (data) => post('/review/submit', data)
 }
 
@@ -82,7 +83,8 @@ export const reviewApi = {
 
 export const handoverApi = {
   page: (params) => get('/handover/page', params),
-  reviewableWaves: (carrierCode) => get('/handover/reviewable-waves', { carrierCode }),
+  /** 已复核、待交接波次（新路径）；旧路径 /reviewable-waves 后端仍兼容 */
+  awaitingHandoverWaves: (carrierCode) => get('/handover/awaiting-handover-waves', { carrierCode }),
   create: (data) => post('/handover/create', data),
   confirm: (data) => post('/handover/confirm', data)
 }

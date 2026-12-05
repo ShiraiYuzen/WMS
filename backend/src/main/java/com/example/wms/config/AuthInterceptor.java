@@ -11,6 +11,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
+import com.example.wms.common.StatusCodes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -87,10 +88,10 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private static String roleText(String role) {
         return switch (role == null ? "" : role) {
-            case "ADMIN" -> "仓库主管";
-            case "WAVE_OPERATOR" -> "波次员";
-            case "PICKER" -> "拣货员";
-            case "REVIEWER" -> "复核员";
+            case StatusCodes.Role.ADMIN -> "仓库主管";
+            case StatusCodes.Role.WAVE_OPERATOR -> "波次员";
+            case StatusCodes.Role.PICKER -> "拣货员";
+            case StatusCodes.Role.REVIEWER -> "复核员";
             default -> role == null ? "未知" : role;
         };
     }

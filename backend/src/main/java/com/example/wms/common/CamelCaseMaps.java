@@ -7,11 +7,12 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 把查询结果的 snake_case 列名转成 camelCase。
+ * JDBC 结果行工具：把 snake_case 列名转成 camelCase Map，供 SqlSupport 使用。
  */
-public final class Maps {
+public final class CamelCaseMaps {
 
-    private Maps() {}
+    private CamelCaseMaps() {
+    }
 
     public static String snakeToCamel(String s) {
         if (s == null) return null;

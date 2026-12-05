@@ -2,8 +2,11 @@ package com.example.wms.controller;
 
 import com.example.wms.common.RequireRole;
 import com.example.wms.dto.ApiResult;
+import com.example.wms.dto.HandoverConfirmRequest;
+import com.example.wms.dto.HandoverCreateRequest;
 import com.example.wms.dto.PageResult;
 import com.example.wms.service.HandoverService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,21 +22,26 @@ public class HandoverController {
         this.handoverService = handoverService;
     }
 
+    /**
+     * 已复核、待出库交接的波次。
+     * 新路径：/awaiting-handover-waves；旧路径 /reviewable-waves 仍可用（兼容别名）。
+     */
     @RequireRole({"ADMIN", "REVIEWER"})
-    @GetMapping("/reviewable-waves")
-    public ApiResult<List<Map<String, Object>>> reviewableWaves(@RequestParam(required = false) String carrierCode) {
-        return ApiResult.ok(handoverService.reviewableWaves(carrierCode));
+    @GetMapping({"/awaiting-handover-waves", "/reviewable-waves"})
+    public ApiResult<List<Map<String, Object>>> awaitingHandoverWaves(
+            @RequestParam(required = false) String carrierCode) {
+        return ApiResult.ok(handoverService.awaitingHandoverWaves(carrierCode));
     }
 
     @RequireRole({"ADMIN", "REVIEWER"})
     @PostMapping("/create")
-    public ApiResult<Map<String, Object>> create(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> create(@RequestBody @Valid HandoverCreateRequest body) {
         return ApiResult.ok(handoverService.create(body));
     }
 
     @RequireRole({"ADMIN", "REVIEWER"})
     @PostMapping("/confirm")
-    public ApiResult<Map<String, Object>> confirm(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> confirm(@RequestBody @Valid HandoverConfirmRequest body) {
         return ApiResult.ok(handoverService.confirm(body));
     }
 

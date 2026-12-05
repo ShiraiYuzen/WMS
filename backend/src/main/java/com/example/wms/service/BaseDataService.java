@@ -69,14 +69,16 @@ public class BaseDataService {
 
     public PageResult<Map<String, Object>> skuPage(String keyword, String category, int pageNum, int pageSize) {
         LambdaQueryWrapper<Sku> q = new LambdaQueryWrapper<>();
-        if (notBlank(keyword)) {
+        if (BizNumbers.notBlank(keyword)) {
             String k = keyword.trim();
             q.and(w -> w.like(Sku::getSkuCode, k).or().like(Sku::getSkuName, k).or().like(Sku::getBarcode, k));
         }
-        if (notBlank(category)) {
+        if (BizNumbers.notBlank(category)) {
             q.eq(Sku::getCategory, category);
         }
         q.orderByAsc(Sku::getSkuCode);
+        pageNum = PageResult.clampPageNum(pageNum);
+        pageSize = PageResult.clampPageSize(pageSize);
         Page<Sku> page = skuMapper.selectPage(new Page<>(pageNum, pageSize), q);
         return toPage(page, pageNum, pageSize);
     }
@@ -95,10 +97,12 @@ public class BaseDataService {
 
     public PageResult<Map<String, Object>> locationPage(String zone, int pageNum, int pageSize) {
         LambdaQueryWrapper<Location> q = new LambdaQueryWrapper<>();
-        if (notBlank(zone)) {
+        if (BizNumbers.notBlank(zone)) {
             q.eq(Location::getZone, zone);
         }
         q.orderByAsc(Location::getPathSeq).orderByAsc(Location::getLocationCode);
+        pageNum = PageResult.clampPageNum(pageNum);
+        pageSize = PageResult.clampPageSize(pageSize);
         Page<Location> page = locationMapper.selectPage(new Page<>(pageNum, pageSize), q);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Location loc : page.getRecords()) {
@@ -113,7 +117,7 @@ public class BaseDataService {
         LambdaQueryWrapper<Employee> q = new LambdaQueryWrapper<Employee>()
                 .eq(Employee::getStatus, 1)
                 .orderByAsc(Employee::getEmployeeNo);
-        if (notBlank(role)) {
+        if (BizNumbers.notBlank(role)) {
             q.eq(Employee::getRole, role);
         }
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -139,13 +143,15 @@ public class BaseDataService {
 
     public PageResult<Map<String, Object>> employeePage(String role, String team, int pageNum, int pageSize) {
         LambdaQueryWrapper<Employee> q = new LambdaQueryWrapper<>();
-        if (notBlank(role)) {
+        if (BizNumbers.notBlank(role)) {
             q.eq(Employee::getRole, role);
         }
-        if (notBlank(team)) {
+        if (BizNumbers.notBlank(team)) {
             q.eq(Employee::getTeam, team);
         }
         q.orderByAsc(Employee::getEmployeeNo);
+        pageNum = PageResult.clampPageNum(pageNum);
+        pageSize = PageResult.clampPageSize(pageSize);
         Page<Employee> page = employeeMapper.selectPage(new Page<>(pageNum, pageSize), q);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Employee e : page.getRecords()) {
@@ -219,7 +225,4 @@ public class BaseDataService {
         return objectMapper.convertValue(bean, new TypeReference<LinkedHashMap<String, Object>>() {});
     }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }

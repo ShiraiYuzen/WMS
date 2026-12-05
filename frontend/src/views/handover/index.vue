@@ -16,11 +16,11 @@
       <div class="panel-head">
         <span class="panel-title">待交接波次</span>
         <span class="panel-sub">
-          共 {{ reviewableWaves.length }} 个波次已复核完成，等待生成交接单
+          共 {{ awaitingHandoverWaves.length }} 个波次已复核完成，等待生成交接单
         </span>
       </div>
-      <div v-if="reviewableWaves.length" class="wave-row">
-        <div v-for="w in reviewableWaves" :key="w.waveNo" class="wave-chip" @click="gotoWave(w.waveNo)">
+      <div v-if="awaitingHandoverWaves.length" class="wave-row">
+        <div v-for="w in awaitingHandoverWaves" :key="w.waveNo" class="wave-chip" @click="gotoWave(w.waveNo)">
           <div class="wc-no mono">{{ w.waveNo }}</div>
           <div class="wc-meta">
             <span>{{ w.orderCount }} 单</span>
@@ -333,7 +333,7 @@ const dict = useDictStore()
 const app = useAppStore()
 
 const carriers = ref([])
-const reviewableWaves = ref([])
+const awaitingHandoverWaves = ref([])
 
 const { query, rows, total, loading, loadError, table, rememberScroll, load } = useWorkList({ pageNum: 1, pageSize: 20, handoverNo: '', carrierCode: '', status: '' }, handoverApi.page)
 
@@ -364,7 +364,7 @@ const confirmForm = reactive({ receiveName: '', actualPackageCount: 0, rejected:
 /* ------------------------------ 加载 ------------------------------ */
 
 async function loadReviewable() {
-  reviewableWaves.value = await handoverApi.reviewableWaves()
+  awaitingHandoverWaves.value = await handoverApi.awaitingHandoverWaves()
 }
 
 async function refreshAll() {
@@ -400,7 +400,7 @@ function openCreate() {
 
 async function onCarrierChange(code) {
   selectedWaves.value = []
-  carrierWaves.value = code ? await handoverApi.reviewableWaves(code) : []
+  carrierWaves.value = code ? await handoverApi.awaitingHandoverWaves(code) : []
 }
 
 function onWaveSelect(val) {
@@ -415,9 +415,7 @@ async function submitCreate() {
       carrierCode: createForm.carrierCode,
       waveNos: selectedWaves.value.map((w) => w.waveNo),
       vehicleNo: createForm.vehicleNo,
-      remark: createForm.remark,
-      handoverUserNo: app.currentUser.employeeNo,
-      handoverUserName: app.currentUser.employeeName
+      remark: createForm.remark
     })
     ElMessage.success('交接单已创建')
     createVisible.value = false

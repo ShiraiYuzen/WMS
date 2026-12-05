@@ -2,8 +2,10 @@ package com.example.wms.controller;
 
 import com.example.wms.common.RequireRole;
 import com.example.wms.dto.ApiResult;
+import com.example.wms.dto.OrderPoolRequest;
 import com.example.wms.dto.PageResult;
 import com.example.wms.service.OrderService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -42,7 +44,7 @@ public class OrderController {
 
     @RequireRole({"ADMIN", "WAVE_OPERATOR"})
     @PostMapping("/pool")
-    public ApiResult<Integer> pool(@RequestBody Map<String, Object> body) {
+    public ApiResult<Integer> pool(@RequestBody @Valid OrderPoolRequest body) {
         return ApiResult.ok(orderService.pool(body));
     }
 

@@ -6,12 +6,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.validation.BindException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -72,19 +76,50 @@ public class GlobalExceptionHandler {
         return ApiResult.fail("不支持的请求方法：" + e.getMethod());
     }
 
+    /** Jakarta Validation（@Valid）失败 → 400 */
+    @ExceptionHandler({MethodArgumentNotValidException.class, BindException.class})
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResult<Void> handleMethodArgumentNotValid(Exception e) {
+        String msg = "请求参数不合法";
+        if (e instanceof MethodArgumentNotValidException manv && manv.getBindingResult().getFieldError() != null) {
+            msg = manv.getBindingResult().getFieldError().getDefaultMessage();
+        } else if (e instanceof BindException be && be.getBindingResult().getFieldError() != null) {
+            msg = be.getBindingResult().getFieldError().getDefaultMessage();
+        }
+        log.warn("参数校验失败: {}", msg);
+        return ApiResult.fail(msg);
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResult<Void> handleConstraintViolation(ConstraintViolationException e) {
+        String msg = e.getConstraintViolations().isEmpty()
+                ? "请求参数不合法"
+                : e.getConstraintViolations().iterator().next().getMessage();
+        log.warn("参数校验失败: {}", msg);
+        return ApiResult.fail(msg);
+    }
+
     /**
      * 请求参数不合法 → 400。
-     *
-     * <p>参数类型错、必填参数缺失、请求体不是合法 JSON，都是调用方的问题，
-     * 不该混进 500（服务端错误会误触告警），也不该像以前那样回 200。</p>
+     * 参数类型错、必填参数缺失、请求体不是合法 JSON。
      */
     @ExceptionHandler({MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class,
             HttpMessageNotReadableException.class})
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public ApiResult<Void> handleBadRequest(Exception e) {
+        String msg = "请求参数不合法，请检查后重试";
+        Throwable c = e;
+        while (c != null) {
+            if (c instanceof UnrecognizedPropertyException upe) {
+                msg = "请求包含未知字段「" + upe.getPropertyName() + "」，请检查字段名";
+                break;
+            }
+            c = c.getCause();
+        }
         log.warn("请求参数不合法: {}", e.getMessage());
-        return ApiResult.fail("请求参数不合法，请检查后重试");
+        return ApiResult.fail(msg);
     }
 
     /**

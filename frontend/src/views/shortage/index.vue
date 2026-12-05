@@ -447,9 +447,7 @@ async function submitHandle() {
       id: current.value.id,
       handleType: form.handleType,
       substituteSkuCode: form.handleType === 'SUBSTITUTE' ? form.substituteSkuCode : null,
-      handleRemark: form.handleRemark,
-      handlerNo: app.currentUser.employeeNo,
-      handlerName: app.currentUser.employeeName
+      handleRemark: form.handleRemark
     })
     ElMessage.success('缺货已处理')
     handleVisible.value = false

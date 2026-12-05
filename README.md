@@ -60,6 +60,7 @@
 - [安全](#安全)
 - [文档](#文档)
 - [版本历史](#版本历史)
+- [已知限制（演示项目，非生产）](#已知限制演示项目非生产)
 - [常见问题](#常见问题)
 - [许可证](#许可证)
 
@@ -133,9 +134,9 @@
 │       ├── java/com/example/wms/
 │       │   ├── config/         # MybatisPlusConfig、TokenService、AuthInterceptor、
 │       │   │                   # WebConfig、GlobalExceptionHandler、DatabaseInitializer
-│       │   ├── common/         # Dict、Maps、SqlSupport、PasswordHasher、AuthContext、
+│       │   ├── common/         # Dict、CamelCaseMaps、StatusCodes、SqlSupport、PasswordHasher、AuthContext、
 │       │   │                   # LoginUser、RequireRole、ForbiddenException
-│       │   ├── entity/         # 16 个 MyBatis-Plus 实体（WmsOrder → `order`）
+│       │   ├── entity/         # 主数据/日志实体（Sku/Location/Employee/Carrier/OperationLog；作业表走 SqlSupport）
 │       │   ├── mapper/         # 每张表一个 BaseMapper
 │       │   ├── service/        # 领域服务 + Stats
 │       │   │   └── support/    # BizNumbers、VoAssembler、OperationLogService
@@ -406,7 +407,20 @@ shortage   PENDING → HANDLED → CLOSED
 
 已修复：`SEC-01` 角色授权 · `SEC-02` BCrypt · `SEC-05` 复核重复提交 · `SEC-06` 交接重复确认 · `SEC-07` 状态回退 · `SEC-08` 冒充操作人 · `SEC-09` 异常泄露 · `SEC-14` 缺货超量 · `SEC-15` 任务归属 · `SEC-18` 404 语义 · `SEC-20` 审计操作人 · `SEC-22` 参数类型错误。
 
-仍开放并跟踪：登录限流（`SEC-03`）、CORS 白名单（`SEC-04`）、安全响应头（`SEC-10`）、令牌吊销（`SEC-11`）、Cookie 会话（`SEC-12`）、外置配置（`SEC-13`，已部分处理）、字段级个人信息脱敏（`SEC-16`）、分页和请求体上限（`SEC-17`）、界面上的演示账号（`SEC-19`）、TLS（`SEC-21`）、CRLF 过滤（`SEC-23`）、`pageSize` 下限（`SEC-24`）。
+本轮工程加固（审查修复续）：
+
+- **分页钳制（SEC-17 / SEC-24）**：`SqlSupport.page`、`PageResult` 构造器、以及 MyBatis-Plus `new Page<>`（主数据 / 操作日志）统一 `pageNum≥1`、`pageSize∈[1,200]`，响应体不再出现 `pageSize=0` 或天文数字 `pages`。
+- **Jakarta Validation**：写接口 Request DTO + 控制器 `@Valid`；校验失败 HTTP 400。
+- **事务**：波次生成/取消/指派、拣货 confirm/shortage/start/finish、复核领取/提交、交接创建/确认均 `@Transactional(rollbackFor = Exception.class)`。
+- **启动 fail-fast**：`schema.sql` / 全新库 `seed.sql` 失败则拒绝启动。
+- **拣货结单**：仍有 `PENDING` 明细时禁止 finish；前端结单按钮同步禁用。
+- **复核提交**：服务端比较 `actualQty` 与 `shouldQty`，有数量差却无差异明细时拒绝 PASS。
+- **未知 JSON 字段**：`spring.jackson.deserialization.fail-on-unknown-properties=true`，字段名写错（如 `orderNo` 而非 `orderNos`）直接 400。
+- **波次号冲突**：`generate` 遇 `DuplicateKeyException` 独立事务重试最多 3 次。
+- **复核差异口径**：只校验原单 SKU 行的数量差；多货/错货等额外 SKU 可进 DIFF，不再被误拒。
+- **拣货结单**：未拣完且未报缺（含 PARTIAL）不可 finish；复核页 `pickedQty` 由 `pick_item.actual_qty` 按 SKU 聚合回填。
+
+仍开放并跟踪（刻意未做）：登录限流（`SEC-03`）、CORS 白名单（`SEC-04`）、安全响应头（`SEC-10`）、令牌吊销（`SEC-11`）、Cookie 会话（`SEC-12`）、外置配置完善（`SEC-13`）、字段级个人信息脱敏（`SEC-16`）、界面上的演示账号（`SEC-19`）、TLS（`SEC-21`）、CRLF 过滤（`SEC-23`）。
 
 这是演示系统。**剩下的发现没有关掉之前，不要部署到生产环境。**
 
@@ -417,6 +431,7 @@ shortage   PENDING → HANDLED → CLOSED
 | 文档 | 内容 |
 | --- | --- |
 | [docs/api-contract.md](docs/api-contract.md) | 全局约定、实体字段、枚举、全部 55 个接口、聚合形状、状态机 |
+| [docs/demo-script.md](docs/demo-script.md) | 90 秒演示脚本：主流程 PASS + 异常线 DIFF（生成波次须显式传单号） |
 | [docs/security-audit.md](docs/security-audit.md) | 安全测试报告：方法、24 条发现、复测证据、修复路线 |
 | [docs/security-fixes.md](docs/security-fixes.md) | 修复记录：改了哪些文件、每条修复的设计、构建说明、回滚步骤 |
 
@@ -432,6 +447,17 @@ shortage   PENDING → HANDLED → CLOSED
 | v4.0.0 | 用 B 的界面配重写的后端：真实 MySQL、真实登录、去掉 mock，56 个接口 |
 | v4.1.0 | 安全加固和工程整理：角色授权、BCrypt、状态机、操作人上下文，修复 12 条发现，接口收到 54 个，HTTP 状态码纠正，`schema.sql` 与 `seed.sql` 拆开；数据访问迁到 **MyBatis-Plus**，按 `entity` / `mapper` / `service` / `controller` 分层 |
 | **v5.0** | **当前版本。** 版本号升至 5.0，文档改为中文，并补充 Windows / macOS 一键生成演示数据脚本 |
+
+---
+
+
+## 已知限制（演示项目，非生产）
+
+- **单号生成**：`wave_no / review_no / shortage_no / handover_no` 采用「日期 + COUNT(*)+1」，并发下会撞唯一键，已用独立事务重试 3 次兜底；彻底解决需改用序列表或号段服务。
+- **交接单并发**：同一波次在极端并发下可能生成多张待确认交接单（已加重复检查，窗口未完全关闭）。
+- **差错口径**：错货按「原行少货 + 新增错货行」双条登记，计入差错件数时按两个方向各算一次。
+
+答辩演示请按 [`docs/demo-script.md`](docs/demo-script.md) 走：生成波次时**显式传单号**，主流程用单订单波次，另开一条 DIFF 异常线。
 
 ---
 

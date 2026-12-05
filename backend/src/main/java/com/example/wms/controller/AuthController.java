@@ -4,6 +4,7 @@ import com.example.wms.dto.ApiResult;
 import com.example.wms.dto.LoginRequest;
 import com.example.wms.dto.LoginResponse;
 import com.example.wms.service.AuthService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,7 +21,7 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ApiResult<LoginResponse> login(@RequestBody LoginRequest req) {
+    public ApiResult<LoginResponse> login(@RequestBody @Valid LoginRequest req) {
         return ApiResult.ok(authService.login(req));
     }
 }

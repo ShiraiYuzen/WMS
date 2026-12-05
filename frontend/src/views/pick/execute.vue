@@ -298,7 +298,6 @@ async function doConfirm() {
     task.value = await pickApi.confirmItem({
       itemId: currentItem.value.id,
       actualQty: confirmQty.value,
-      pickerNo: task.value.pickerNo,
       remark: confirmRemark.value
     })
     ElMessage.success(confirmQty.value < currentItem.value.shouldQty ? '已保存实拣数量，剩余件数待处理' : '已确认拣货')
@@ -333,8 +332,6 @@ async function doReportShortage() {
       itemId: currentItem.value.id,
       shortageQty: shortageQty.value,
       reason: shortageReason.value,
-      pickerNo: task.value.pickerNo,
-      pickerName: task.value.pickerName,
       remark: shortageRemark.value
     })
     ElMessage.warning('缺货已上报，等待波次员处理')
@@ -362,6 +359,10 @@ async function startTask() {
 
 async function onFinish() {
   if (saving.value) return
+  if (pendingCount.value > 0) {
+    ElMessage.warning(`还有 ${pendingCount.value} 行未拣完或未报缺货，请先确认或上报缺货`)
+    return
+  }
   saving.value = true
   try {
     await ElMessageBox.confirm(

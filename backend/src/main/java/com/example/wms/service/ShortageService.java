@@ -9,6 +9,8 @@ import com.example.wms.service.support.BizNumbers;
 import com.example.wms.service.support.OperationLogService;
 import com.example.wms.service.support.VoAssembler;
 import org.springframework.stereotype.Service;
+import com.example.wms.dto.ShortageHandleRequest;
+import com.example.wms.common.StatusCodes;
 
 import java.util.*;
 
@@ -27,7 +29,7 @@ public class ShortageService {
         this.operationLogService = operationLogService;
     }
     public Long pendingCount() {
-        return this.sql.count("SELECT COUNT(*) FROM shortage WHERE status='PENDING'");
+        return this.sql.count("SELECT COUNT(*) FROM shortage WHERE status=?", StatusCodes.Shortage.PENDING);
     }
 
     public Map<String, Object> reasonDistribution() {
@@ -39,17 +41,15 @@ public class ShortageService {
         return r;
     }
 
-    public Map<String, Object> handle(Map<String, Object> body) {
+    public Map<String, Object> handle(ShortageHandleRequest body) {
         LoginUser me = AuthContext.require();
-        long id = longVal(body.get("id"));
+        if (body == null) throw new IllegalArgumentException("请求体不能为空");
+        long id = body.getId() == null ? 0L : body.getId();
         Map<String, Object> s = sql.one( "SELECT * FROM shortage WHERE id=?", id);
         if (s == null) throw new IllegalArgumentException("缺货记录不存在");
-        String handleType = BizNumbers.str(body.get("handleType"));
+        String handleType = body.getHandleType();
         if (handleType == null || handleType.isBlank()) throw new IllegalArgumentException("请选择处理方式");
-        sql.update("UPDATE shortage SET status='HANDLED', handle_type=?, handler_no=?, handler_name=?, " +
-                        "handle_time=?, handle_remark=?, substitute_sku_code=? WHERE id=?",
-                handleType, me.employeeNo(), me.employeeName(),
-                BizNumbers.now(), BizNumbers.str(body.get("handleRemark")), BizNumbers.str(body.get("substituteSkuCode")), id);
+        sql.update("UPDATE shortage SET status=?, handle_type=?, handler_no=?, handler_name=?, handle_time=?, handle_remark=?, substitute_sku_code=? WHERE id=?", StatusCodes.Shortage.HANDLED, handleType, me.employeeNo(), me.employeeName(), BizNumbers.now(), body.getHandleRemark(), body.getSubstituteSkuCode(), id);
         operationLogService.log("SHORTAGE", BizNumbers.str(s.get("shortageNo")), "SHORTAGE_HANDLE", "处理缺货",
                 me.employeeNo(), me.employeeName(), me.role(),
                 "处理方式=" + Dict.desc("shortageHandleType", handleType));
@@ -60,7 +60,7 @@ public class ShortageService {
         LoginUser me = AuthContext.require();
         Map<String, Object> s = sql.one( "SELECT * FROM shortage WHERE id=?", id);
         if (s == null) throw new IllegalArgumentException("缺货记录不存在");
-        sql.update("UPDATE shortage SET status='CLOSED' WHERE id=?", id);
+        sql.update("UPDATE shortage SET status=? WHERE id=?", StatusCodes.Shortage.CLOSED, id);
         operationLogService.log("SHORTAGE", BizNumbers.str(s.get("shortageNo")), "SHORTAGE_CLOSE", "归档缺货",
                 me.employeeNo(), me.employeeName(), me.role(), null);
         return voAssembler.shortageVo(id);
@@ -77,11 +77,11 @@ public class ShortageService {
 
         StringBuilder q = new StringBuilder("SELECT * FROM shortage WHERE 1=1");
         List<Object> args = new ArrayList<>();
-        if (notBlank(shortageNo)) { q.append(" AND shortage_no LIKE ?"); args.add("%" + shortageNo.trim() + "%"); }
-        if (notBlank(waveNo)) { q.append(" AND wave_no=?"); args.add(waveNo); }
-        if (notBlank(skuCode)) { q.append(" AND sku_code=?"); args.add(skuCode); }
-        if (notBlank(status)) { q.append(" AND status=?"); args.add(status); }
-        if (notBlank(reason)) { q.append(" AND reason=?"); args.add(reason); }
+        if (BizNumbers.notBlank(shortageNo)) { q.append(" AND shortage_no LIKE ?"); args.add("%" + shortageNo.trim() + "%"); }
+        if (BizNumbers.notBlank(waveNo)) { q.append(" AND wave_no=?"); args.add(waveNo); }
+        if (BizNumbers.notBlank(skuCode)) { q.append(" AND sku_code=?"); args.add(skuCode); }
+        if (BizNumbers.notBlank(status)) { q.append(" AND status=?"); args.add(status); }
+        if (BizNumbers.notBlank(reason)) { q.append(" AND reason=?"); args.add(reason); }
         q.append(" ORDER BY report_time DESC, id DESC");
 
         Map<String, Object> pg = this.sql.page(q.toString(), pageNum, pageSize, args.toArray());
@@ -91,19 +91,7 @@ public class ShortageService {
         return new PageResult<>(rows, ((Number) pg.get("total")).longValue(), pageNum, pageSize);
     }
 
-    private static long longVal(Object o) {
-        if (o == null) return 0;
-        if (o instanceof Number n) return n.longValue();
-        try {
-            return Long.parseLong(String.valueOf(o));
-        } catch (Exception e) {
-            return 0;
-        }
-    }
 
-    private static boolean notBlank(String s) {
-        return s != null && !s.isBlank();
-    }
 }
 
 

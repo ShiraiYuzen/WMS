@@ -2,8 +2,10 @@ package com.example.wms.controller;
 
 import com.example.wms.common.RequireRole;
 import com.example.wms.dto.ApiResult;
+import com.example.wms.dto.ReviewSubmitRequest;
 import com.example.wms.dto.PageResult;
 import com.example.wms.service.ReviewService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -33,7 +35,7 @@ public class ReviewController {
 
     @RequireRole({"ADMIN", "REVIEWER"})
     @PostMapping("/submit")
-    public ApiResult<Map<String, Object>> submit(@RequestBody Map<String, Object> body) {
+    public ApiResult<Map<String, Object>> submit(@RequestBody @Valid ReviewSubmitRequest body) {
         return ApiResult.ok(reviewService.submit(body));
     }
 

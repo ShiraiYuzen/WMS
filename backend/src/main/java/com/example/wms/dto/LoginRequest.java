@@ -1,10 +1,14 @@
 package com.example.wms.dto;
 
+import jakarta.validation.constraints.NotBlank;
+
 /**
- * 登录请求：密码为前端 btoa(Base64) 后的密文，与 sys_user.password 存储方式一致。
+ * 登录请求：username / password 明文传入，服务端用 PasswordHasher 与库中散列比对。
  */
 public class LoginRequest {
+    @NotBlank(message = "用户名不能为空")
     private String username;
+    @NotBlank(message = "密码不能为空")
     private String password;
 
     public String getUsername() { return username; }

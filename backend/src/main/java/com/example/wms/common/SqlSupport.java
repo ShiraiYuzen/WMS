@@ -1,5 +1,6 @@
 package com.example.wms.common;
 
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Component;
 
@@ -8,6 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -33,7 +35,7 @@ public class SqlSupport {
             try (ResultSet rs = ps.executeQuery()) {
                 List<Map<String, Object>> rows = new ArrayList<>();
                 while (rs.next()) {
-                    rows.add(Maps.rowToCamelMap(rs));
+                    rows.add(CamelCaseMaps.rowToCamelMap(rs));
                 }
                 return rows;
             }
@@ -72,14 +74,33 @@ public class SqlSupport {
             bind(ps, args);
             return ps.executeUpdate();
         } catch (SQLException e) {
+            if (isDuplicateKey(e)) {
+                throw new DuplicateKeyException("Duplicate key: " + sql, e);
+            }
             throw new RuntimeException("SQL update failed: " + sql, e);
         } finally {
             DataSourceUtils.releaseConnection(c, dataSource);
         }
     }
 
+    private static boolean isDuplicateKey(SQLException e) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            if (c instanceof SQLIntegrityConstraintViolationException) {
+                return true;
+            }
+            String msg = c.getMessage();
+            if (msg != null && msg.toLowerCase().contains("duplicate")) {
+                return true;
+            }
+        }
+        // MySQL often reports ER_DUP_ENTRY as SQLException with vendor code 1062
+        return e.getErrorCode() == 1062;
+    }
+
     /** 分页：返回 { records, total, pageNum, pageSize, pages }。 */
     public Map<String, Object> page(String sql, int pageNum, int pageSize, Object... args) {
+        pageNum = Math.max(1, pageNum);
+        pageSize = Math.min(200, Math.max(1, pageSize));
         long total = count("SELECT COUNT(*) FROM (" + sql + ") _t", args);
         int from = (pageNum - 1) * pageSize;
         String psql = sql + " LIMIT " + pageSize + " OFFSET " + from;

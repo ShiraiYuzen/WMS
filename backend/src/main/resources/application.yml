@@ -2,6 +2,10 @@ spring:
   application:
     name: wms-v5
 
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+
   # Optional local overrides, git-ignored. Put machine-specific credentials in
   # backend/application-local.properties and they are picked up automatically.
   config:

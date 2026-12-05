@@ -127,11 +127,23 @@ JSON 以驼峰输出（`JdbcMaps` 转换 `snake_case` 列名），前端拿到�
 | GET | `/api/wave/page` | `waveNo?、status?、strategy?、pickerNo?、onlyWorking?、onlyShortage?、pageNum、pageSize` | 分页 |
 | GET | `/api/wave/{waveNo}` | 路径参数 | 详情，含 `orders[]` |
 | GET | `/api/wave/picker-workload` | — | 每位拣货员在途任务数和负载，指派时用 |
-| POST | `/api/wave/preview` | `{ strategy, orderNos?, ... }` | **试算**，只算分组，不落库 |
-| POST | `/api/wave/generate` | `{ strategy, autoAssign?, namePrefix?, orderNos? }` | 一次创建 wave + wave_order + pick_task + pick_item |
+| POST | `/api/wave/preview` | `WaveBuildRequest`（见下） | **试算**，只算分组，不落库 |
+| POST | `/api/wave/generate` | `WaveBuildRequest`（见下） | 一次创建 wave + wave_order + pick_task + pick_item |
 | POST | `/api/wave/assign` | `{ waveNo, pickerNo }` | 只有 `CREATED` / `ASSIGNED` 可以改派；目标必须是 PICKER |
 | POST | `/api/wave/{waveNo}/close` | 路径参数 | 只有 `HANDOVERED` 可以归档为 `CLOSED` |
 | POST | `/api/wave/{waveNo}/cancel` | 路径参数 | 只有 `CREATED` / `ASSIGNED`；订单回到池中，任务和明细删除 |
+
+**`WaveBuildRequest` 约定：**
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `strategy` | 否 | 缺省 `BY_AREA` |
+| `orderNos` | 否 | **省略、null 或空数组 = 对当前全部 `POOLED` 订单生成**；传入则只处理所列单号 |
+| `autoAssign` | 否 | 生成后是否自动指派负载最低的拣货员 |
+| `namePrefix` | 否 | 波次名称前缀 |
+| `maxOrdersPerWave` / `maxSkusPerWave` / `maxQtyPerWave` | 否 | 若传入必须 `@Min(1)`；负数或 0 → **HTTP 400**（不再静默回落默认值） |
+
+未知字段（如误写 `orderNo`）在 `fail-on-unknown-properties=true` 下同样 **400**。
 
 ### 4.5 拣货
 
@@ -170,7 +182,7 @@ JSON 以驼峰输出（`JdbcMaps` 转换 `snake_case` 列名），前端拿到�
 | 方法 | 路径 | 参数 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/api/handover/page` | `handoverNo?、carrierCode?、status?、pageNum、pageSize` | 分页 |
-| GET | `/api/handover/reviewable-waves` | `carrierCode?` | 可以交接的波次（`REVIEWED`） |
+| GET | `/api/handover/awaiting-handover-waves`（兼容别名 `/reviewable-waves`） | `carrierCode?` | 已复核、待交接波次（`REVIEWED`） |
 | POST | `/api/handover/create` | `{ carrierCode, waveNos: [], vehicleNo?, remark? }` | 波次必须是 `REVIEWED`；交接人取自会话 |
 | POST | `/api/handover/confirm` | `{ handoverNo, receiveName?, actualPackageCount?, rejected?, remark? }` | 只有 `CREATED` 可以确认；确认后波次和订单进入出库 |
 
